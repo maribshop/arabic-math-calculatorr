@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ماسح المسائل الرياضية Pro</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mut:#667;--ac:#1a73e8;--warn:#f9ab00;--bd:#dde1e6}
+@media(prefers-color-scheme:dark){:root{--bg:#14171a;--card:#1e2327;--tx:#e8eaed;--mut:#9aa;--bd:#333b42}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,"Noto Naskh Arabic",sans-serif;padding:12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px;margin-bottom:12px}
+button{background:var(--ac);color:#fff;border:0;border-radius:10px;padding:12px;font-size:16px;width:100%;margin-top:8px}
+button.sec{background:transparent;color:var(--ac);border:1px solid var(--ac)}button:disabled{opacity:.5}
+#wrap{position:relative;display:none;touch-action:none;margin-top:8px}canvas{width:100%;display:block;border-radius:8px}
+#box{position:absolute;border:2px dashed var(--ac);background:#1a73e822;display:none;pointer-events:none}
+textarea,select{width:100%;font-size:17px;padding:10px;border-radius:10px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);margin-top:6px}
+#problem,#ltx{direction:ltr;text-align:left;font-family:monospace}
+.chip{display:inline-block;background:var(--warn);color:#000;border-radius:14px;padding:3px 10px;margin:3px;font-size:14px;direction:ltr}
+.mut{color:var(--mut);font-size:13px;margin-top:4px}progress{width:100%}
+</style>
+</head>
+<body>
+<div class="card">
+  <select id="mode">
+    <option value="eq">وضع المعادلة فقط (أسرع وأدق للرياضيات)</option>
+    <option value="text">نص عربي + مسألة (سؤال لفظي)</option>
+  </select>
+  <div class="mut">قارئ خط اليد الرياضي عبر Gemini 3.8 Flash (يتطلب اتصالاً بالإنترنت)</div>
+  <label for="geminiKey" style="display:block;margin-top:10px;font-weight:600">مفتاح Gemini للاختبار الخاص</label>
+  <input id="geminiKey" type="password" autocomplete="off" spellcheck="false" placeholder="الصق مفتاح API هنا" style="width:100%;font-size:16px;padding:11px;border-radius:10px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);margin-top:6px">
+  <div class="mut">لا يُحفظ المفتاح في الملف. أدخله يدوياً على جهازك للاختبار فقط. لا تنشر APK يحتوي مفتاحك.</div>
+  <input type="file" id="file" accept="image/*" hidden>
+  <button id="live">📹 كاميرا مباشرة</button>
+  <div id="vbox" style="display:none"><video id="vid" playsinline muted style="width:100%;border-radius:8px;margin-top:8px"></video><button id="snap">⭕ التقط</button></div>
+  <button class="sec" id="cam">📷 تطبيق الكاميرا</button>
+  <button class="sec" id="gal">اختر من المعرض</button>
+  <div id="wrap"><canvas id="cv"></canvas><div id="box"></div></div>
+  <div class="mut" id="hint" hidden>اسحب لتحديد المسألة كاملة (بما فيها lim وما تحتها) ثم اضغط «اقرأ».</div>
+  <button id="go" hidden>🔍 اقرأ</button>
+  <progress id="pg" value="0" max="1" hidden></progress>
+  <div class="mut" id="st">جاهز</div>
+  <div class="mut">تنبيه: الصورة تُرسل مباشرة إلى Gemini. هذا إصدار اختبار بمفتاحك الشخصي، وليس إعداداً آمناً لتوزيع التطبيق على الجمهور.</div>
+</div>
+
+<div class="card">
+  <b>النص المستخرج</b>
+  <textarea id="raw" rows="2"></textarea>
+  <b>المسألة (قابلة للتعديل)</b>
+  <textarea id="problem" rows="2" placeholder="x^2+3x-4=0"></textarea>
+  <div class="mut">LaTeX:</div><textarea id="ltx" rows="1"></textarea>
+  <div id="warn"></div>
+  <select id="alt" hidden></select>
+  <select id="intent">
+    <option value="auto">النوع: تلقائي</option><option value="diff">اشتقاق</option><option value="limit">نهاية</option>
+    <option value="integrate">تكامل</option><option value="solve">حل معادلة</option><option value="simplify">تبسيط / حساب</option>
+  </select>
+  <button id="solve">حل المسألة</button>
+  <div class="mut" id="info"></div>
+</div>
+
+<!-- اختياري للمحرك العصبي: <script src="lib/ort.min.js"></script> -->
+<script>
+const $=id=>document.getElementById(id), st=$('st'), pg=$('pg'), cv=$('cv');
+const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
+
+/* ===== واجهة الربط بمحركاتك ===== */
+window.MathScanner = window.MathScanner || {
+  neural: null,   // async (canvas, rect) => ({latex, conf})  ← المحرك العصبي (ONNX) إن أضفته
+  onResult: null  // (result) => void ← اربطه بمحرك الحاسبة الحالي
+};
+
+/* ===== 1) تحسين الصورة ===== */
+function preprocess(img){
+  const s=Math.min(1,1400/img.width); cv.width=Math.round(img.width*s); cv.height=Math.round(img.height*s);
+  const c=cv.getContext('2d',{willReadFrequently:true}); c.drawImage(img,0,0,cv.width,cv.height);
+  // Preserve the original color image for vision OCR; cv is thresholded below for the legacy local engine.
+  const source=document.createElement('canvas'); source.width=cv.width; source.height=cv.height;
+  source.getContext('2d').drawImage(cv,0,0); window.__mathOcrOriginal=source;
+  const d=c.getImageData(0,0,cv.width,cv.height),w=cv.width,h=cv.height,p=d.data,g=new Uint8Array(w*h);
+  for(let i=0;i<w*h;i++)g[i]=(p[i*4]*.299+p[i*4+1]*.587+p[i*4+2]*.114)|0;
+  const I=new Float64Array((w+1)*(h+1));
+  for(let y=1;y<=h;y++){let r=0;for(let x=1;x<=w;x++){r+=g[(y-1)*w+x-1];I[y*(w+1)+x]=I[(y-1)*(w+1)+x]+r;}}
+  const R=Math.max(12,(Math.min(w,h)/40)|0);
+  for(let y=0;y<h;y++){const y0=Math.max(0,y-R),y1=Math.min(h-1,y+R);
+    for(let x=0;x<w;x++){const x0=Math.max(0,x-R),x1=Math.min(w-1,x+R),n=(x1-x0+1)*(y1-y0+1);
+      const sum=I[(y1+1)*(w+1)+x1+1]-I[y0*(w+1)+x1+1]-I[(y1+1)*(w+1)+x0]+I[y0*(w+1)+x0];
+      const v=g[y*w+x]*n<sum*.88?0:255,o=(y*w+x)*4;p[o]=p[o+1]=p[o+2]=v;}}
+  c.putImageData(d,0,0);
+}
+
+/* ===== 2) المحرك A: Tesseract عربي (للنص واللفظي فقط) ===== */
+let worker=null;
+const loadJs=u=>new Promise((ok,no)=>{const e=document.createElement('script');e.src=u;e.onload=ok;e.onerror=()=>no(new Error('تعذّر تحميل '+u));document.head.appendChild(e);});
+async function getWorker(){
+  if(worker)return worker;
+  const log={logger:m=>{if(m.progress!=null){pg.value=m.progress;st.textContent=m.status;}}};
+  try{
+    if(typeof Tesseract==='undefined')await loadJs('lib/tesseract.min.js');
+    worker=await Tesseract.createWorker('ara+eng',1,{workerPath:'lib/worker.min.js',corePath:'lib/',langPath:'tessdata',gzip:false,...log});
+  }catch(e){
+    st.textContent='تحميل محرك OCR العربي من الإنترنت (مجاني)…';
+    if(typeof Tesseract==='undefined')await loadJs('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+    worker=await Tesseract.createWorker('ara+eng',1,log);
+  }
+  await worker.setParameters({tessedit_pageseg_mode:'6',preserve_interword_spaces:'1'});
+  return worker;
+}
+
+/* ===== 3) المحرك B: محرك رياضي هيكلي مدمج (بدون نموذج خارجي) =====
+   مكوّنات متصلة ← تصنيف رموز بالقوالب ← تحليل التخطيط (كسر، جذر، أس) ← LaTeX */
+const LAT='0123456789+()xyzabcnstgilmopπ=<>√∫→'.split('');
+const ARC='٠١٢٣٤٥٦٧٨٩سصعنم'.split('').concat(['جتا','جا','ظا','نها','لو']);
+const CH=LAT.concat(ARC);
+function teach(u){const v=prompt('ما الرمز الصحيح؟ (مثال: ٠ أو س أو →)',u.ch);if(!v)return;try{const a=JSON.parse(localStorage.getItem('ms_tpl')||'[]');a.push({ch:v.trim(),f:u.f});localStorage.setItem('ms_tpl',JSON.stringify(a.slice(-600)));$('st').textContent='تم التعلّم — اضغط «اقرأ» مجددًا';}catch(e){$('st').textContent='تعذّر الحفظ';}}
+function userTpl(){try{return JSON.parse(localStorage.getItem('ms_tpl')||'[]').map(t=>({ch:t.ch,f:Float32Array.from(t.f),u:1}))}catch(e){return[]}}
+let TPL=null;
+function feat(get,bw,bh){
+  const S=Math.max(bw,bh),a=new Float32Array(257),ox=(S-bw)/2,oy=(S-bh)/2;
+  for(let gy=0;gy<16;gy++)for(let gx=0;gx<16;gx++){let s=0;
+    for(let k=0;k<4;k++){const sx=((gx*2+(k&1)+.5)/32)*S-ox,sy=((gy*2+(k>>1)+.5)/32)*S-oy;
+      if(sx>=0&&sy>=0&&sx<bw&&sy<bh)s+=get(sx|0,sy|0);}
+    a[gy*16+gx]=s/4;}
+  a[256]=Math.min(2,bw/bh)/2;return a;
+}
+function buildTpl(){
+  if(TPL)return TPL;TPL=[];
+  const c=document.createElement('canvas');c.width=192;c.height=96;const x=c.getContext('2d',{willReadFrequently:true});
+  for(const f of['Times New Roman','Arial','Georgia','Courier New','Noto Naskh Arabic','Noto Sans Arabic','Tahoma','sans-serif','serif'])
+  for(const st of['','italic ','bold '])for(const ch of CH){if(st==='italic '&&ARC.includes(ch))continue;
+    x.fillStyle='#fff';x.fillRect(0,0,192,96);x.fillStyle='#000';x.direction='ltr';x.textAlign='left';x.font=st+'56px '+f;x.fillText(ch,10,66);
+    const d=x.getImageData(0,0,192,96).data,b=new Uint8Array(18432);let x0=192,y0=96,x1=-1,y1=-1;
+    for(let i=0;i<18432;i++)if(d[i*4]<128){b[i]=1;const px=i%192,py=(i/192)|0;if(px<x0)x0=px;if(px>x1)x1=px;if(py<y0)y0=py;if(py>y1)y1=py;}
+    if(x1<0)continue;
+    TPL.push({ch,f:feat((px,py)=>b[(y0+py)*192+x0+px],x1-x0+1,y1-y0+1)});
+  }
+  return TPL;
+}
+function cc(bin,W,H){
+  const lab=new Int32Array(W*H),comps=[],st=[];let n=0;
+  for(let i=0;i<W*H;i++)if(bin[i]&&!lab[i]){
+    n++;let x0=W,y0=H,x1=0,y1=0,a=0;st.push(i);lab[i]=n;
+    while(st.length){const p=st.pop(),px=p%W,py=(p/W)|0;a++;
+      if(px<x0)x0=px;if(px>x1)x1=px;if(py<y0)y0=py;if(py>y1)y1=py;
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const nx=px+dx,ny=py+dy;
+        if(nx<0||ny<0||nx>=W||ny>=H)continue;const q=ny*W+nx;if(bin[q]&&!lab[q]){lab[q]=n;st.push(q);}}}
+    comps.push({ids:[n],x0,y0,x1,y1,a});
+  }
+  return{lab,comps};
+}
+const fin=c=>{c.w=c.x1-c.x0+1;c.h=c.y1-c.y0+1;c.cx=(c.x0+c.x1)/2;c.cy=(c.y0+c.y1)/2;return c;};
+const mergeC=(a,b)=>fin({ids:a.ids.concat(b.ids),x0:Math.min(a.x0,b.x0),y0:Math.min(a.y0,b.y0),x1:Math.max(a.x1,b.x1),y1:Math.max(a.y1,b.y1),a:a.a+b.a});
+
+function structuralEngine(canvas,rect){
+  const r=rect||{x:0,y:0,w:canvas.width,h:canvas.height},W=r.w|0,H=r.h|0;
+  const d=canvas.getContext('2d').getImageData(r.x|0,r.y|0,W,H).data,bin=new Uint8Array(W*H);
+  for(let i=0;i<W*H;i++)bin[i]=d[i*4]<128?1:0;
+  const {lab,comps}=cc(bin,W,H);let C=comps.filter(c=>c.a>=10).map(fin);
+  if(!C.length)return{latex:'',conf:0,low:[]};
+  const isFlat=c=>c.h<=Math.max(3,c.w*.3)&&c.w>=1.8*c.h;
+  const hs=C.filter(c=>!isFlat(c)).map(c=>c.h).sort((a,b)=>a-b),MH=hs.length?hs[hs.length>>1]:C[0].h*4;
+  // دمج نقطة i/j مع جذعها
+  for(let i=0;i<C.length;i++){const a=C[i];if(a.w>.3*MH||a.h>.3*MH)continue;
+    const j=C.findIndex(b=>b!==a&&b.h>a.h*1.6&&a.cx>=b.x0&&a.cx<=b.x1&&a.cy>b.y0-.4*MH&&a.cy<b.y1+.4*MH);
+    if(j>=0){C[j]=mergeC(a,C[j]);C.splice(i,1);i--;}}
+  // دمج = من شرطتين
+  for(let i=0;i<C.length;i++){const a=C[i];if(!isFlat(a))continue;
+    const j=C.findIndex(b=>b!==a&&isFlat(b)&&b.cy>a.cy&&Math.abs(b.cx-a.cx)<.3*Math.max(a.w,b.w)&&b.y0-a.y1<.7*MH&&b.y0>a.y1&&a.w/b.w>.6&&a.w/b.w<1.6);
+    if(j>=0){const m=mergeC(a,C[j]);m.fixed='=';C[j]=m;C.splice(i,1);i--;}}
+  const T=buildTpl().concat(userTpl()),low=[];
+  function classify(c){
+    if(c.fixed)return{ch:c.fixed,conf:.9};
+    if(c.w<.3*MH&&c.h<.3*MH){const mid=C.some(o=>o!==c&&o.h>.4*MH&&Math.abs(o.cx-c.cx)<2*MH&&c.cy>o.y0+.25*o.h&&c.cy<o.y0+.7*o.h);return{ch:mid?'\u0660':'.',conf:.6};}
+    if(isFlat(c))return{ch:'-',conf:.85};
+    const get=(px,py)=>c.ids.includes(lab[(c.y0+py)*W+c.x0+px])?1:0,f=feat(get,c.w,c.h),best=new Map();
+    for(const t of T){let s=0;for(let k=0;k<257;k++)s+=Math.abs(f[k]-t.f[k]);s/=257;if(t.u)s*=.6;if(!best.has(t.ch)||best.get(t.ch)>s)best.set(t.ch,s);}
+    const arr=[...best].sort((a,b)=>a[1]-b[1]),d1=arr[0][1],d2=arr[1][1];
+    return{ch:arr[0][0],conf:clamp(.6*(1-d1/.45)+.4*Math.min(1,(d2-d1)/(d2+1e-6)*3)),alts:arr.slice(1,3).map(a=>a[0]),f:Array.from(f)};
+  }
+  const overbar=c=>{const t=Math.max(2,c.h*.12|0);let on=0,tot=0;for(let x=c.x0+(c.w*.35|0);x<=c.x1;x++){tot++;for(let y=c.y0;y<c.y0+t;y++)if(c.ids.includes(lab[y*W+x])){on++;break;}}return tot>0&&on/tot>.8;};
+  function parse(L){
+    L=L.slice().sort((a,b)=>a.x0-b.x0);let tk=[];
+    while(L.length){const c=L.shift();
+      if(isFlat(c)&&!c.fixed&&c.w>1.2*MH){
+        const up=L.filter(o=>o.cx>=c.x0-3&&o.cx<=c.x1+3&&o.cy<c.cy),dn=L.filter(o=>o.cx>=c.x0-3&&o.cx<=c.x1+3&&o.cy>c.cy);
+        if(up.length&&dn.length){up.concat(dn).forEach(o=>L.splice(L.indexOf(o),1));
+          const bb=[c,...up,...dn];
+          tk.push({s:'\\frac{'+parse(up)+'}{'+parse(dn)+'}',x0:c.x0,x1:c.x1,y0:Math.min(...bb.map(o=>o.y0)),y1:Math.max(...bb.map(o=>o.y1)),op:0});continue;}}
+      if(!isFlat(c)&&c.h>.8*MH){
+        const inn=L.filter(o=>o.cx>c.x0+.2*c.w&&o.cx<=c.x1&&o.cy>=c.y0&&o.cy<=c.y1);
+        if(inn.length&&c.w>.5*c.h&&overbar(c)){inn.forEach(o=>L.splice(L.indexOf(o),1));
+          tk.push({s:'\\sqrt{'+parse(inn)+'}',x0:c.x0,x1:c.x1,y0:c.y0,y1:c.y1,op:0});continue;}}
+      const k=classify(c);if(k.conf<.55&&k.f)low.push({t:k.ch+(k.alts?' / '+k.alts.join(' / '):'')+' ('+Math.round(k.conf*100)+'%)',f:k.f,ch:k.ch});
+      tk.push({s:k.ch==='π'?'\\pi ':k.ch==='∫'?'\\int ':k.ch==='√'?'\\sqrt{}':k.ch.length>1?k.ch+' ':k.ch,x0:c.x0,x1:c.x1,y0:c.y0,y1:c.y1,op:'+-=<>('.includes(k.ch)?1:0,conf:k.conf});
+    }
+    tk.sort((a,b)=>a.x0-b.x0);tk.forEach(t=>{t.h=t.y1-t.y0+1;t.cy=(t.y0+t.y1)/2});
+    const simple=tk.filter(t=>!/\\|lim/.test(t.s));
+    const ref=simple.reduce((a,t)=>!a||t.h>a.h?t:a,null),lowS=ref?simple.filter(t=>t.cy>ref.y1+.15*MH):[];
+    const main=tk.filter(t=>!lowS.includes(t));
+    const isL=s=>['l','1','I','|','t'].includes(s),isI=s=>['i','1','l','j','t','\u0131','!','|'].includes(s);
+    const li=main.findIndex((t,i)=>t.s==='\u0646\u0647\u0627 '||(isL(t.s)&&main[i+1]&&isI(main[i+1].s)&&main[i+2]&&(main[i+2].s==='m'||main[i+2].s==='n')));
+    if(li>=0){const wl=main[li].s==='\u0646\u0647\u0627 '?1:3,g=main.slice(li,li+wl),gx0=g[0].x0-.5*MH,gx1=g[g.length-1].x1+.5*MH,gb=Math.max(...g.map(t=>t.y1));
+      const sub=lowS.filter(t=>(t.x0+t.x1)/2>gx0&&(t.x0+t.x1)/2<gx1).sort((a,b)=>a.x0-b.x0);
+      const lt={s:'lim'+(sub.length?'_{'+sub.map(t=>t.s).join('')+'}':'')+' ',x0:g[0].x0,x1:g[g.length-1].x1,y0:g[0].y0,y1:gb,op:1,conf:.9,h:gb-g[0].y0+1,cy:(g[0].y0+gb)/2};
+      const rm=new Set(g.concat(sub));tk=tk.filter(t=>!rm.has(t));tk.push(lt);tk.sort((a,b)=>a.x0-b.x0);}
+    tk.forEach(t=>{t.cx=(t.x0+t.x1)/2;});
+    tk.forEach(t=>{if(t.op||/\\|lim/.test(t.s))return;let bj=null,bd=1e9;tk.forEach(p=>{if(p===t||p.op||p.sup||/lim/.test(p.s))return;const dx=Math.abs(t.cx-p.cx);if(dx<.75*((p.x1-p.x0)+(t.x1-t.x0))+4&&(p.cy-t.cy)>.28*p.h&&t.h<.85*p.h&&dx<bd){bd=dx;bj=p;}});if(bj){t.sup=1;(bj.up=bj.up||[]).push(t);}});
+    const base=tk.filter(t=>!t.sup),sm=base.filter(t=>!/\\|lim/.test(t.s));
+    const rtl=sm.some(t=>/[\u0621-\u064A]/.test(t.s))&&!sm.some(t=>/^[a-z]$/i.test(t.s));
+    base.sort((a,b)=>rtl?b.cx-a.cx:a.cx-b.cx);
+    const isD=t=>/^[\u0660-\u06690-9]$/.test(t.s);
+    if(rtl){for(let i=0;i<base.length;){if(isD(base[i])){let j=i;while(j<base.length&&isD(base[j]))j++;base.splice(i,j-i,...base.slice(i,j).reverse());i=j;}else i++;}}
+    return base.map(t=>t.s+(t.up?'^{'+t.up.sort((a,b)=>a.cx-b.cx).map(u=>u.s).join('')+'}':'')).join('');
+  }
+  const latex=parse(C).replace(/\b(s)(i)(n)\b|sin/g,'\\sin ').replace(/cos/g,'\\cos ').replace(/tan/g,'\\tan ');
+  const all=C.length,lw=low.length,conf=clamp(1-lw/Math.max(1,all)*1.5);
+  return{latex,conf,low};
+}
+
+/* ===== 3ب) المحرك العصبي المجاني (داخل المتصفح بعد تنزيل النموذج مرة واحدة) ===== */
+const MATH_MODEL='breezedeus/pix2text-mfr'; // غيّره إن لم يعمل مع Transformers.js
+let netPipe=null;
+async function netMath(canvas,rect){
+  if(!netPipe){
+    st.textContent='تحميل نموذج الرياضيات (مرة واحدة)…';
+    const T=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2');
+    netPipe=await T.pipeline('image-to-text',MATH_MODEL,{progress_callback:p=>{if(p.progress)pg.value=p.progress/100;}});
+  }
+  const r=rect||{x:0,y:0,w:canvas.width,h:canvas.height},c=document.createElement('canvas');c.width=r.w;c.height=r.h;
+  c.getContext('2d').drawImage(canvas,r.x,r.y,r.w,r.h,0,0,r.w,r.h);
+  const out=await netPipe(c.toDataURL('image/png'));
+  return{latex:((out[0]&&out[0].generated_text)||'').trim(),conf:.75,low:[]};
+}
+
+/* ===== 3ج) قارئ خط اليد والصيغ المطبوعة عبر Gemini API مباشرة =====
+   نسخة اختبار خاصة: يكتب صاحب الجهاز مفتاحه في الحقل.
+   لا تضع مفتاحاً ثابتاً في HTML أو APK ولا توزع هذه النسخة بمفتاحك.
+*/
+const GEMINI_MODEL = 'gemini-3.8-flash';
+async function visionMath(canvas, rect){
+  const apiKey = $('geminiKey').value.trim();
+  if(!apiKey) throw new Error('أدخل مفتاح Gemini API في الحقل أعلى الصفحة أولاً.');
+  const src=window.__mathOcrOriginal;
+  if(!src) throw new Error('الصورة الأصلية غير متاحة؛ التقط الصورة أو اخترها من جديد.');
+  const r=rect||{x:0,y:0,w:src.width,h:src.height};
+  const x=Math.max(0,Math.floor(r.x)), y=Math.max(0,Math.floor(r.y));
+  const w=Math.min(src.width-x,Math.ceil(r.w)), h=Math.min(src.height-y,Math.ceil(r.h));
+  if(w<24||h<24) throw new Error('منطقة التحديد صغيرة جداً. حدّد المسألة كاملة.');
+  const maxSide=1800, scale=Math.min(1,maxSide/Math.max(w,h));
+  const crop=document.createElement('canvas');
+  crop.width=Math.max(1,Math.round(w*scale)); crop.height=Math.max(1,Math.round(h*scale));
+  const ctx=crop.getContext('2d'); ctx.fillStyle='#fff'; ctx.fillRect(0,0,crop.width,crop.height);
+  ctx.drawImage(src,x,y,w,h,0,0,crop.width,crop.height);
+  const dataUrl=crop.toDataURL('image/jpeg',0.90);
+  const imageBase64=dataUrl.split(',')[1];
+  if(imageBase64.length>4_500_000) throw new Error('الصورة كبيرة جداً؛ حدّد المسألة وحدها ثم أعد المحاولة.');
+
+  st.textContent='جارٍ إرسال الصورة مباشرة إلى Gemini 3.8 Flash…'; pg.value=.25;
+  const prompt = `أنت قارئ متخصص للمسائل الرياضية العربية المكتوبة باليد والمطبوعة. اقرأ ما يظهر في الصورة فقط، ولا تحل المسألة.
+حافظ على الرموز والأقواس والأسس والكسور والجذور وحدود النهايات والتكامل.
+ميّز بين س، ص، ت، هـ، جا، جتا، ظا، لو، لن، والأرقام العربية واللاتينية.
+أعد JSON فقط دون Markdown وفق البنية التالية:
+{"latex":"صيغة LaTeX للمسألة كاملة","plainText":"النص الرياضي المقروء","confidence":0.0,"uncertain_parts":[],"notes":"ملاحظة قصيرة عند وجود غموض"}
+confidence رقم بين 0 و1. إذا تعذر تمييز رمز فلا تخمّنه؛ ضع موضعه في uncertain_parts واستخدم علامة ? في الصيغة.`;
+  // Gemini Interactions API (REST): multimodal text + image input.
+  const endpoint='https://generativelanguage.googleapis.com/v1beta/interactions';
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),90000);
+  try{
+    const response=await fetch(endpoint,{
+      method:'POST',
+      headers:{
+        'Content-Type':'application/json',
+        'x-goog-api-key':apiKey,
+        'Api-Revision':'2026-05-20'
+      },
+      body:JSON.stringify({
+        model:GEMINI_MODEL,
+        input:[
+          {type:'text',text:prompt},
+          {type:'image',data:imageBase64,mime_type:'image/jpeg'}
+        ]
+      }),
+      signal:controller.signal
+    });
+    const payload=await response.json().catch(()=>({error:{message:'استجابة غير مفهومة من Gemini'}}));
+    if(!response.ok) throw new Error(payload.error?.message||('فشل Gemini: HTTP '+response.status));
+    // Interactions responses expose output_text; retain a fallback for content-block responses.
+    const answer=String(payload.output_text||'').trim() ||
+      (Array.isArray(payload.output)?payload.output.flatMap(item=>{
+        const c=item.content;
+        if(typeof c==='string') return [c];
+        if(Array.isArray(c)) return c.map(part=>part.text||'').filter(Boolean);
+        return item.text?[item.text]:[];
+      }).join(' ').trim():'');
+    if(!answer) throw new Error('لم يُرجع Gemini نصاً قابلاً للقراءة. تحقق من الصورة أو حدود الاستخدام.');
+    let parsed;
+    try { parsed=JSON.parse(answer); }
+    catch(_){ const clean=answer.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''); parsed=JSON.parse(clean); }
+    const latex=String(parsed.latex||'').trim();
+    if(!latex) throw new Error('لم يستطع Gemini استخراج صيغة رياضية واضحة. أعد التصوير.');
+    return {latex,conf:Number.isFinite(Number(parsed.confidence))?Math.max(0,Math.min(1,Number(parsed.confidence))):0.75,notes:String(parsed.notes||''),uncertain_parts:Array.isArray(parsed.uncertain_parts)?parsed.uncertain_parts:[]};
+  }catch(e){
+    if(e.name==='AbortError') throw new Error('انتهت مهلة الاتصال بـ Gemini. أعد المحاولة.');
+    throw e;
+  }finally{clearTimeout(timeout);}
+}
+
+/* ===== 4) LaTeX ← صيغة داخلية للحاسبة ===== */
+function l2p(s){
+  let p=s,prev;
+  do{prev=p;
+    p=p.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g,'(($1)/($2))').replace(/\\sqrt\{([^{}]*)\}/g,'sqrt($1)').replace(/\^\{([^{}]*)\}/g,'^($1)');
+  }while(p!==prev);
+  return p.replace(/\\(sin|cos|tan|log|ln|lim|int)\s*/g,'$1 ').replace(/\\pi\s*/g,'pi').replace(/\\times/g,'*').replace(/\\div/g,'/')
+    .replace(/(\d)\s*([a-z(])/gi,'$1*$2').replace(/\)\s*\(/g,')*(').replace(/\s+/g,' ').trim();
+}
+
+/* LaTeX ← صيغة عربية للعرض، والعكس للمحرك */
+function l2a(s){let p=s,pv;
+  do{pv=p;p=p.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g,'(($1)/($2))').replace(/\\sqrt\{([^{}]*)\}/g,'جذر($1)').replace(/\^\{([^{}]*)\}/g,'^$1');}while(p!==pv);
+  return p.replace(/\\left\s*/g,'').replace(/\\right\s*/g,'')
+    .replace(/\\rightarrow|\\to/g,'→').replace(/\\lim\b/g,'lim')
+    .replace(/\\ln\b/g,'ln').replace(/\\log\b/g,'log')
+    .replace(/\\pi\s*/g,'π').replace(/\\int\s*/g,'∫')
+    .replace(/\\(sin|cos|tan|cot)\s*/g,'$1 ').replace(/\\cdot/g,'×')
+    .replace(/-/g,'−').replace(/\s+/g,' ').trim();}
+function toEngine(t){
+  let n=sym.reduce((s,[r,v])=>s.replace(r,v),nd(t)),lv=null,lt=null;
+  n=n.replace(/lim\s*_?\{?\s*([^\s→}]+)\s*(?:→|->)\s*([^}\s]+)\s*\}?/,(m,a,b)=>{lv=a;lt=b;return ' '});
+  return{expr:extractExpr(n),lv,lt};
+}
+/* ===== 5) تطبيع عربي + فهم المعنى (للنص الرياضي اللفظي) ===== */
+const AR='٠١٢٣٤٥٦٧٨٩',FA='۰۱۲۳۴۵۶۷۸۹';
+const nd=t=>t.replace(/[٠-٩]/g,c=>AR.indexOf(c)).replace(/[۰-۹]/g,c=>FA.indexOf(c)).replace(/٫/g,'.').replace(/٬/g,'');
+const NA='(?<![\\u0621-\\u064A])',NB='(?![\\u0621-\\u064A])';
+const sym=[[/[−–—]/g,'-'],[/[×·⋅]/g,'*'],[/÷/g,'/'],[/∞/g,'oo'],[/π/g,'pi'],[new RegExp(NA+'جذر'+NB,'g'),'sqrt'],
+ [new RegExp(NA+'جتا'+NB,'g'),'cos'],[new RegExp(NA+'جا'+NB,'g'),'sin'],[new RegExp(NA+'ظا'+NB,'g'),'tan'],
+ [new RegExp(NA+'نها'+NB,'g'),'lim'],[new RegExp(NA+'لو'+NB,'g'),'log'],
+ [new RegExp(NA+'س'+NB,'g'),'x'],[new RegExp(NA+'ص'+NB,'g'),'y'],
+ [/√\s*\(?([^\s)]+)\)?/g,(m,a)=>'sqrt('+a+')'],[/∫/g,'int ']];
+const an=t=>t.replace(/[\u064B-\u065F\u0670\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه');
+const intents=[['limit',/نها|lim/],['integrate',/تكامل|كامل|∫|int\s/],['diff',/مشتق|اشتق|تفاضل/],['solve',/حل |جذور|=/],['simplify',/بسط|اختصر|احسب|ناتج/]];
+const detect=t=>{const n=an(t);for(const[k,r]of intents)if(r.test(n))return k;return'simplify';};
+function extractExpr(norm){
+  let t=norm.split('\n').map(l=>l.trim()).filter(Boolean).join(' ').replace(/[\u0600-\u06FF]+/g,' ')
+   .replace(/[^\w\s+\-*/^=().,<>!|]/g,' ').replace(/\s+/g,' ').trim();
+  return t.replace(/(\d)\s*([a-z(])/gi,'$1*$2').replace(/\)\s*\(/g,')*(');
+}
+
+/* ===== 6) التحكم: اختيار المنطقة والتشغيل ===== */
+let sel=null,last=null;
+const wrap=$('wrap'),box=$('box');
+let drag=null;
+wrap.addEventListener('pointerdown',e=>{const r=cv.getBoundingClientRect();drag={x:e.clientX-r.left,y:e.clientY-r.top};wrap.setPointerCapture(e.pointerId);});
+wrap.addEventListener('pointermove',e=>{if(!drag)return;const r=cv.getBoundingClientRect(),x=clamp(e.clientX-r.left,0,r.width),y=clamp(e.clientY-r.top,0,r.height);
+  const l=Math.min(drag.x,x),t=Math.min(drag.y,y),w=Math.abs(x-drag.x),h=Math.abs(y-drag.y);
+  Object.assign(box.style,{display:'block',left:l+'px',top:t+'px',width:w+'px',height:h+'px'});
+  const k=cv.width/r.width;sel={x:l*k,y:t*k,w:w*k,h:h*k};});
+wrap.addEventListener('pointerup',()=>{drag=null;if(sel&&(sel.w<20||sel.h<20))sel=null;});
+$('cam').onclick=()=>{$('file').setAttribute('capture','environment');$('file').click()};
+$('gal').onclick=()=>{$('file').removeAttribute('capture');$('file').click()};
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;
+  preprocess(await createImageBitmap(f));sel=null;box.style.display='none';wrap.style.display='block';
+  $('go').hidden=false;$('hint').hidden=$('mode').value!=='eq';st.textContent='حدّد المسألة ثم اضغط «اقرأ»';e.target.value='';};
+$('mode').onchange=()=>{$('hint').hidden=$('mode').value!=='eq'||wrap.style.display!=='block';};
+
+$('go').onclick=async()=>{
+  const eq=$('mode').value==='eq';$('go').disabled=true;pg.hidden=false;pg.value=0;const t0=performance.now();
+  try{
+    let cands=[],raw='',words=[],tconf=0;
+    if(eq){
+      st.textContent='قراءة المسألة الرياضية…'; pg.value=.15;
+      const r=await visionMath(cv,sel);
+      cands=[{latex:r.latex,conf:r.conf,low:(r.uncertain_parts||[]).map(t=>({t:String(t)})),engine:'Gemini 3.8 Flash'}];
+      if(r.notes) $('warn').textContent=r.notes;
+      raw=r.latex;
+      pg.value=.85;
+    }else{
+      const wk=await getWorker();st.textContent='قراءة النص…';
+      const {data}=await wk.recognize(cv);raw=data.text.trim();words=data.words||[];tconf=data.confidence;
+      // الأجزاء الرياضية داخل السؤال: المحرك الرياضي على المنطقة المحددة إن وُجدت
+      if(sel){const m=structuralEngine(cv,sel);if(m.latex)cands=[{...m,engine:'structural'}];}
+    }
+    show(eq,raw,words,tconf,cands);
+    st.textContent='تم في '+((performance.now()-t0)/1000).toFixed(1)+' ث — راجع النتيجة قبل الحل';
+  }catch(err){st.textContent='خطأ: '+err.message;}
+  $('go').disabled=false;pg.hidden=true;
+};
+
+function show(eq,raw,words,tconf,cands){
+  const best=cands[0],plainOf=c=>arab(l2a(c.latex));
+  let expr,low=[];
+  if(best){expr=plainOf(best);low=best.low||[];$('ltx').value=best.latex;}
+  else{const n=sym.reduce((s,[r,v])=>s.replace(r,v),nd(raw));expr=extractExpr(n);$('ltx').value='';
+    low=words.filter(w=>w.confidence<70).map(w=>({t:w.text+' ('+Math.round(w.confidence)+'%)'}));}
+  if(!eq&&!best)$('raw').value=raw;else $('raw').value=eq?best?best.latex:'':raw;
+  if(!eq&&best){const n=sym.reduce((s,[r,v])=>s.replace(r,v),nd(raw));$('raw').value=raw;}
+  $('problem').value=expr;
+  const alt=$('alt');alt.innerHTML='';alt.hidden=cands.length<2||plainOf(cands[0])===plainOf(cands[1]);
+  if(!alt.hidden)cands.forEach(c=>alt.add(new Option(c.engine+' ('+Math.round(c.conf*100)+'%): '+plainOf(c),plainOf(c))));
+  const wn=$('warn');wn.innerHTML='';if(low.length){const d=document.createElement('div');d.className='mut';d.textContent='⚠ رموز غير مؤكدة — اضغط رمزًا لتصحيحه ليتعلّمه الماسح:';wn.appendChild(d);low.forEach(u=>{const s=document.createElement('span');s.className='chip';s.textContent=u.t;if(u.f)s.onclick=()=>teach(u);wn.appendChild(s);});}
+  const it=detect(eq?expr:sym.reduce((s,[r,v])=>s.replace(r,v),nd(raw))+' '+expr);
+  $('info').textContent='النوع: '+it+' • المحرك: '+(best?best.engine:'tesseract')+(best?' • تقدير النموذج: '+Math.round(best.conf*100)+'% (راجع الصيغة)':' • ثقة: '+Math.round(tconf)+'%')
+    +(alt.hidden?'':' • ⚠ اختلاف بين المحركين');
+  last={raw,expression:expr,latex:best?best.latex:'',intent:it,uncertain:low,engine:best?best.engine:'tesseract'};
+}
+$('alt').onchange=e=>{$('problem').value=e.target.value;};
+$('raw').oninput=()=>{const n=sym.reduce((s,[r,v])=>s.replace(r,v),nd($('raw').value));$('problem').value=extractExpr(n);$('info').textContent='النوع: '+detect(n);};
+$('solve').onclick=()=>{
+  const s=$('intent').value,dsp=$('problem').value.trim(),E=toEngine(dsp),ex=E.expr;
+  const res=Object.assign({},last||{},{display:dsp,expression:ex,limitVar:E.lv,limitTo:E.lt,intent:s==='auto'?(last?last.intent:detect(dsp)):s});
+  document.dispatchEvent(new CustomEvent('math-scan-result',{detail:res}));
+  if(typeof MathScanner.onResult==='function')MathScanner.onResult(res);
+  else $('info').textContent='أُرسلت: '+JSON.stringify({intent:res.intent,expression:res.expression});
+};
+
+/* ===== عرض الدالة بالعربية: س، ص، جا، جتا، نها، جذر، وأرقام هندية ===== */
+const FN={sin:'جا',cos:'جتا',tan:'ظا',lim:'نها',log:'لو',ln:'لن',x:'س',y:'ص',z:'ع',f:'د',g:'ق'};
+function arab(s){return s.replace(/[a-zA-Z]+/g,w=>FN[w]||w.split('').map(c=>FN[c]||c).join('')).replace(/\*/g,'×').replace(/[0-9]/g,c=>AR[c]).replace(/\./g,'٫');}
+/* ===== كاميرا مباشرة ===== */
+let stream=null;
+$('live').onclick=async()=>{
+  const C=window.Capacitor;
+  if(C&&C.Plugins&&C.Plugins.Camera){ // داخل تطبيق Capacitor: اطلب إذن Android صراحةً
+    try{const r=await C.Plugins.Camera.requestPermissions({permissions:['camera']});
+      if(r.camera==='denied'){st.textContent='إذن الكاميرا مرفوض: فعّله من إعدادات التطبيق ← الأذونات ← الكاميرا.';return;}}catch(e){}
+  }
+  if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    st.textContent='الصفحة مفتوحة من ملف (content://) والمتصفح لا يسمح لها بطلب إذن الكاميرا. سأفتح تطبيق الكاميرا بدلًا منها.';
+    $('cam').click();return;
+  }
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920}},audio:false});
+    $('vid').srcObject=stream;$('vbox').style.display='block';await $('vid').play();st.textContent='وجّه الكاميرا للمسألة ثم اضغط «التقط»';
+  }catch(e){
+    st.textContent=e.name==='NotAllowedError'?'الإذن مرفوض: اضغط أيقونة القفل بجانب العنوان ← الأذونات ← الكاميرا ← سماح، ثم أعد المحاولة.':'تعذّر فتح الكاميرا ('+e.name+')';
+  }
+};
+$('snap').onclick=async()=>{
+  preprocess(await createImageBitmap($('vid')));stream&&stream.getTracks().forEach(t=>t.stop());$('vbox').style.display='none';
+  sel=null;box.style.display='none';wrap.style.display='block';$('go').hidden=false;$('hint').hidden=$('mode').value!=='eq';st.textContent='حدّد المسألة ثم اضغط «اقرأ»';
+};
+</script>
+</body>
+</html>
